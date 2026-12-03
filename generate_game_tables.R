@@ -1365,7 +1365,13 @@ if (mini_nash_game$enabled) {
   cat("Player labels:",
       mini_nash_game$player_labels$top, "/",
       mini_nash_game$player_labels$left, "\n")
-  nash_status <- if (mini_nash_game$calculate_nash) "enabled" else "disabled"
+  nash_status <- if (!mini_nash_game$calculate_nash) {
+    "disabled"
+  } else if (!is.null(mini_nash_game$nash_cells)) {
+    "highlight cells from nash_cells (not calculated)"
+  } else {
+    "enabled"
+  }
   cat("Nash equilibrium:", nash_status, "\n")
   annotation_status <- if (isTRUE(mini_nash_game$cell_annotations_enabled)) {
     "enabled"
@@ -1382,7 +1388,9 @@ if (mini_nash_game$enabled) {
 
   # Run game analysis
   cat("\nRunning analysis...\n")
-  if (mini_nash_game$calculate_nash) {
+  if (mini_nash_game$calculate_nash && !is.null(mini_nash_game$nash_cells)) {
+    cat("Nash equilibrium: highlight cells from nash_cells\n")
+  } else if (mini_nash_game$calculate_nash) {
     cat("Nash equilibrium: enabled\n")
   } else {
     cat("Nash equilibrium: disabled (fast mode)\n")
@@ -1397,7 +1405,8 @@ if (mini_nash_game$enabled) {
   )
 
   # Display Nash equilibria
-  cat("\nNash equilibria:\n")
+  cat("\nNash equilibria",
+      if (!is.null(mini_nash_game$nash_cells)) " (from nash_cells):" else ":", "\n", sep = "")
   if (results$nash_calculated) {
     if (length(results$nash_equilibria) > 0) {
       for (i in seq_along(results$nash_equilibria)) {
