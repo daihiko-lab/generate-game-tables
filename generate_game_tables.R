@@ -279,17 +279,33 @@ parse_settings_json_path <- function(default_path = NULL) {
 }
 
 #' Convert JSON payoff matrix into list(c(a, b), ...)
+#'
+#' A cell is numeric when both payoffs are numbers. A cell that contains a
+#' string (e.g. ["L", "H"]) is kept as a character vector and shown as written.
 normalize_payoff_matrix <- function(value) {
   if (!is.list(value)) {
     stop("settings JSON: payoff_matrix must be an array of [a, b] pairs")
   }
   lapply(value, function(cell) {
-    nums <- as.numeric(unlist(cell))
-    if (length(nums) != 2 || any(is.na(nums))) {
-      stop("settings JSON: each payoff_matrix cell must contain two numbers")
+    items <- unlist(cell)
+    if (length(items) != 2 || any(is.na(items))) {
+      stop("settings JSON: each payoff_matrix cell must contain two payoffs ",
+           "(numbers or strings)")
     }
-    nums
+    if (is.numeric(items)) {
+      return(items)
+    }
+    items <- as.character(items)
+    if (any(items == "")) {
+      stop("settings JSON: payoff_matrix strings must not be empty")
+    }
+    items
   })
+}
+
+#' TRUE when any payoff cell holds a string (symbolic payoffs)
+has_symbolic_payoffs <- function(payoffs) {
+  any(vapply(payoffs, is.character, logical(1)))
 }
 
 #' Load and normalize game settings overrides from JSON
@@ -319,6 +335,7 @@ load_settings_from_json <- function(path) {
     "player_labels", "strategies", "payoff_matrix",
     "cell_annotations_enabled", "cell_annotations",
     "cell_colors_enabled", "cell_colors",
+    "nash_cells",
     "output_dir", "font_families"
   )
   unknown_keys <- setdiff(names(normalized), allowed_keys)
@@ -373,6 +390,8 @@ resolve_game_settings <- function() {
 #' @param enabled Whether this game is active
 #' @param cell_colors_enabled Whether to draw per-cell background colors
 #' @param cell_colors Per-cell color specs
+#' @param nash_cells Cells to highlight as Nash equilibria instead of
+#'   calculating them (list of c(row, col)); required for symbolic payoffs
 #' @return Game definition list
 define_game <- function(file_prefix,
                         calculate_nash,
@@ -385,7 +404,8 @@ define_game <- function(file_prefix,
                         output_dir = NULL,
                         font_families = NULL,
                         cell_colors_enabled = FALSE,
-                        cell_colors = list()) {
+                        cell_colors = list(),
+                        nash_cells = NULL) {
   if (is.null(output_dir)) {
     output_dir <- get_repo_output_dir()
   }
@@ -411,7 +431,8 @@ define_game <- function(file_prefix,
       cell_colors
     } else {
       NULL
-    }
+    },
+    nash_cells = nash_cells
   )
   return(game_definition)
 }
@@ -494,6 +515,34 @@ calculate_nash_equilibrium <- function(game_data) {
   nash_equilibria
 }
 
+#' Build Nash equilibrium entries from cells given in settings
+#'
+#' @param nash_cells List of [row, col] pairs (1-based)
+#' @param game_data Game data from create_game_data()
+#' @return Same structure as calculate_nash_equilibrium()
+nash_equilibria_from_cells <- function(nash_cells, game_data) {
+  positions <- parse_cell_positions(list(cells = nash_cells),
+                                    context = "nash_cells")
+  equilibria <- list()
+  for (k in seq_along(positions$rows)) {
+    i <- positions$rows[k]
+    j <- positions$cols[k]
+    if (i < 1 || i > game_data$num_strategies_a ||
+        j < 1 || j > game_data$num_strategies_b) {
+      stop(sprintf("nash_cells entry [%d, %d] is outside the %d x %d matrix",
+                   i, j, game_data$num_strategies_a,
+                   game_data$num_strategies_b))
+    }
+    idx <- (i - 1) * game_data$num_strategies_b + j
+    equilibria[[length(equilibria) + 1]] <- list(
+      strategies = c(game_data$strategy_names_a[i],
+                     game_data$strategy_names_b[j]),
+      payoffs = game_data$payoffs[[idx]]
+    )
+  }
+  equilibria
+}
+
 #' Create display dataframe for game table
 create_display_dataframe <- function(game_data) {
   display_data <- data.frame(
@@ -535,7 +584,7 @@ parse_cell_positions <- function(spec, context = "cell setting") {
     for (cell in spec$cells) {
       cell <- as.integer(unlist(cell))
       if (length(cell) != 2 || any(is.na(cell))) {
-        stop("Each ", context, " cells entry must be c(row, col)")
+        stop("Each ", context, " entry must be c(row, col)")
       }
       rows <- c(rows, cell[1])
       cols <- c(cols, cell[2])
@@ -1188,7 +1237,16 @@ analyze_game <- function(game_def,
 
   # Calculate Nash equilibrium (optional)
   nash_equilibria <- list()
-  if (calculate_nash) {
+  if (calculate_nash && !is.null(game_def$nash_cells)) {
+    cat("Using Nash equilibrium cells from settings (nash_cells)\n")
+    nash_equilibria <- nash_equilibria_from_cells(game_def$nash_cells,
+                                                  game_data)
+  } else if (calculate_nash) {
+    if (has_symbolic_payoffs(game_data$payoffs)) {
+      stop("payoff_matrix contains strings, so Nash equilibria cannot be ",
+           "calculated. Set nash_cells (e.g. [[1, 3], [2, 2], [3, 1]]) or ",
+           "set calculate_nash to false.")
+    }
     cat("Calculating Nash equilibrium...\n")
     nash_equilibria <- calculate_nash_equilibrium(game_data)
   } else {
@@ -1291,6 +1349,7 @@ mini_nash_game <- define_game(
   cell_annotations = resolved_settings$cell_annotations,
   cell_colors_enabled = resolved_settings$cell_colors_enabled,
   cell_colors = resolved_settings$cell_colors,
+  nash_cells = resolved_settings$nash_cells,
   enabled = resolved_settings$enabled
 )
 
@@ -1306,7 +1365,13 @@ if (mini_nash_game$enabled) {
   cat("Player labels:",
       mini_nash_game$player_labels$top, "/",
       mini_nash_game$player_labels$left, "\n")
-  nash_status <- if (mini_nash_game$calculate_nash) "enabled" else "disabled"
+  nash_status <- if (!mini_nash_game$calculate_nash) {
+    "disabled"
+  } else if (!is.null(mini_nash_game$nash_cells)) {
+    "highlight cells from nash_cells (not calculated)"
+  } else {
+    "enabled"
+  }
   cat("Nash equilibrium:", nash_status, "\n")
   annotation_status <- if (isTRUE(mini_nash_game$cell_annotations_enabled)) {
     "enabled"
@@ -1323,7 +1388,9 @@ if (mini_nash_game$enabled) {
 
   # Run game analysis
   cat("\nRunning analysis...\n")
-  if (mini_nash_game$calculate_nash) {
+  if (mini_nash_game$calculate_nash && !is.null(mini_nash_game$nash_cells)) {
+    cat("Nash equilibrium: highlight cells from nash_cells\n")
+  } else if (mini_nash_game$calculate_nash) {
     cat("Nash equilibrium: enabled\n")
   } else {
     cat("Nash equilibrium: disabled (fast mode)\n")
@@ -1338,7 +1405,9 @@ if (mini_nash_game$enabled) {
   )
 
   # Display Nash equilibria
-  cat("\nNash equilibria:\n")
+  from_cells <- mini_nash_game$calculate_nash && !is.null(mini_nash_game$nash_cells)
+  cat("\nNash equilibria",
+      if (from_cells) " (from nash_cells):" else ":", "\n", sep = "")
   if (results$nash_calculated) {
     if (length(results$nash_equilibria) > 0) {
       for (i in seq_along(results$nash_equilibria)) {
