@@ -584,7 +584,7 @@ parse_cell_positions <- function(spec, context = "cell setting") {
     for (cell in spec$cells) {
       cell <- as.integer(unlist(cell))
       if (length(cell) != 2 || any(is.na(cell))) {
-        stop("Each ", context, " cells entry must be c(row, col)")
+        stop("Each ", context, " entry must be c(row, col)")
       }
       rows <- c(rows, cell[1])
       cols <- c(cols, cell[2])
@@ -1405,8 +1405,9 @@ if (mini_nash_game$enabled) {
   )
 
   # Display Nash equilibria
+  from_cells <- mini_nash_game$calculate_nash && !is.null(mini_nash_game$nash_cells)
   cat("\nNash equilibria",
-      if (!is.null(mini_nash_game$nash_cells)) " (from nash_cells):" else ":", "\n", sep = "")
+      if (from_cells) " (from nash_cells):" else ":", "\n", sep = "")
   if (results$nash_calculated) {
     if (length(results$nash_equilibria) > 0) {
       for (i in seq_along(results$nash_equilibria)) {
